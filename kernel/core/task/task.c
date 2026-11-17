@@ -43,50 +43,6 @@ static ptable_t task_table = { .lock = SPINLOCK_UNLOCKED,
 				       task_table.head) };
 
 /**
- * @brief Remove a task from all the blocking queues it could wait on.
- *
- * @note This function is **not atomic**. The caller MUST ensure atomicity.
- *
- * @param task Task to clear.
- */
-static void remove_from_blocking_queues(task_t *task)
-{
-	if (clist_is_in_list(&task->sleep_node))
-		clist_remove(&task->sleep_node);
-	if (clist_is_in_list(&task->wait_node)) {
-		clist_remove(&task->wait_node);
-	}
-}
-
-/**
- * @brief Remove a task from all the scheduling queues it could be in.
- *
- * @note This function is **not atomic**. The caller MUST ensure atomicity.
- *
- * @param task Task to remove from the queues.
- */
-static inline void remove_from_sched_queues(task_t *task)
-{
-	if (clist_is_in_list(&task->ready_node))
-		clist_remove(&task->ready_node);
-	remove_from_blocking_queues(task);
-}
-
-/**
- * @brief Remove a task from all the queues it could be in.
- *
- * @note This function is **not atomic**. The caller MUST ensure atomicity.
- *
- * @param task Task to remove from the queues.
- */
-static inline void remove_from_all_queues(task_t *task)
-{
-	if (clist_is_in_list(&task->task_node))
-		clist_remove(&task->task_node);
-	remove_from_sched_queues(task);
-}
-
-/**
  * @brief Reset all the nodes and the wait queues of a task.
  *
  * @param task Task to reset.
@@ -155,9 +111,12 @@ static inline void free_skeleton(task_t *t)
  */
 static void activate_task(task_t *p)
 {
+	spinlock_lock(&task_table.lock);
 	p->state = READY;
 	clist_push_back(&task_table.head, &p->task_node);
 	task_table.active_task++;
+	spinlock_unlock(&task_table.lock);
+
 	scheduler_admit(p);
 	return;
 }
@@ -167,25 +126,32 @@ static void activate_task(task_t *p)
  */
 static void ktask_launcher(void)
 {
-	//NOTE: We force this because there is no guarantee,
-	// after a ktask spawn to have irq enable.
-	// (ctx switch does not preserve the sstatus)
+	scheduler_finish_switch();
 	irq_enable_s();
+
 	task_t *p = task_active();
 	p->code();
 	scheduler_exit_group(0);
 }
 
+static void utask_launcher(void)
+{
+	scheduler_finish_switch();
+	trap_return_to_user();
+}
+
 int task_enter_idle(void)
 {
-	task_t *p = task_kthread(task_idle, "idle", IDLE);
+	/* The idle task needs no init context since we are going to switch out from it */
+	task_t *p = alloc_skeleton("idle", IDLE, false, NULL);
 	if (IS_ERR(p)) {
 		return PTR_ERR(p);
 	}
 	/* The running task never sits in a ready queue. */
-	clist_remove(&p->ready_node);
 	this_cpu()->active = p;
-	this_cpu()->active->state = RUNNING;
+	this_cpu()->idle = p;
+	p->state = RUNNING;
+
 	return 0;
 }
 
@@ -236,8 +202,6 @@ void task_wake(task_t *task)
 {
 	unsigned long state = irq_save();
 	if ((task->state == SLEEPING) || (task->state == BLOCKED)) {
-		// Remove it from sleeping and blocked queue if remaining
-		remove_from_blocking_queues(task);
 		task->state = RUNNING;
 	}
 	irq_restore(state);
@@ -265,7 +229,8 @@ void task_zombify(task_t *task, int exit_code)
 	task->state = ZOMBIE;
 	task->exit_code = exit_code;
 
-	remove_from_sched_queues(task);
+	scheduler_rm_from_sched_queues(task);
+
 	release_fds(task);
 	clist_push_back(&parent->zombies, &task->wait_node);
 
@@ -286,7 +251,11 @@ void task_destroy(task_t *task)
 	}
 
 	task->state = TERMINATED;
-	remove_from_all_queues(task);
+	scheduler_rm_from_sched_queues(task);
+
+	spinlock_lock(&task_table.lock);
+	clist_remove(&task->task_node);
+	spinlock_unlock(&task_table.lock);
 
 	if (task->mm) {
 		vpage_unmmap(task->mm->root, task->tframe_va);
@@ -445,7 +414,7 @@ task_t *task_start_userland(struct file *user_elf, const char *name,
 	}
 
 	p->ctx.sp = (uint64_t)&p->kstack[KSTACK_SIZE];
-	p->ctx.ra = (uintptr_t)trap_return_to_user;
+	p->ctx.ra = (uintptr_t)utask_launcher;
 
 	uintptr_t entry;
 	int res = load_elf_image(p, user_elf, &entry);
@@ -481,13 +450,8 @@ task_t *task_kthread(void code(void), const char *name, priority prior)
 	}
 
 	p->code = code;
-	if (p->pid == 0) {
-		p->ctx.ra = (uintptr_t)code;
-	} else {
-		p->ctx.sp = (uint64_t)&p->kstack[KSTACK_SIZE];
-		p->ctx.ra = (uintptr_t)ktask_launcher;
-	}
-
+	p->ctx.sp = (uint64_t)&p->kstack[KSTACK_SIZE];
+	p->ctx.ra = (uintptr_t)ktask_launcher;
 	copy_fds(p, task_active(), false);
 	activate_task(p);
 	return p;
@@ -557,7 +521,7 @@ task_t *task_clone(task_t *parent, void *entry, void *args, void *stack,
 		    (unsigned long)&child->kstack[KSTACK_SIZE]);
 
 	// On ctx switch on fork, we want this state
-	child->ctx.ra = (unsigned long)trap_return_to_user;
+	child->ctx.ra = (unsigned long)utask_launcher;
 	child->ctx.sp = (unsigned long)&child->kstack[KSTACK_SIZE];
 
 	copy_fds(child, parent, flags & CLONE_FILES);
