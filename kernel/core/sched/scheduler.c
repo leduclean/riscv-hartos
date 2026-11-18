@@ -257,7 +257,6 @@ void scheduler_finish_switch(void)
 	// after a ktask spawn to have irq enable.
 	// (ctx switch does not preserve the sstatus)
 	spinlock_unlock(&sched_lock);
-	irq_enable_s();
 }
 
 /**
