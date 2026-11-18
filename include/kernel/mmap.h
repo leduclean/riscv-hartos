@@ -113,6 +113,24 @@ struct mm *mm_get(struct mm *mm);
 void mm_put(struct mm *mm);
 
 /**
+ * @brief Copy @p n bytes from the user address @p src of @p mm to @p dst.
+ *
+ * Holds mm->lock so a concurrent munmap cannot free the page mid copy.
+ *
+ * @pre No inode lock held (lock order: mm->lock -> inode->m).
+ * @retval 0 Success.
+ * @retval -EFAULT Bad user address.
+ */
+int mm_copyin(struct mm *mm, void *dst, const void __user *src, size_t n);
+
+/**
+ * @brief Copy @p n bytes from @p src to the user address @p dst of @p mm.
+ *
+ * @see mm_copyin()
+ */
+int mm_copyout(struct mm *mm, void __user *dst, const void *src, size_t n);
+
+/**
  * @brief Allocate and map what each user task owns (root pd and a trapframe).
  *
  * @note fork stops here. The tree owns the trapframe too:

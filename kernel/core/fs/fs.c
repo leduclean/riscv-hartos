@@ -102,8 +102,8 @@ static int dir_add_entry(struct inode *dir, const char *name, uint32_t inum)
 		return res;
 	}
 	//TODO: For now it only grows, we should reuse unlinked entry
-	res = inode_write(dir, false, (char *)&entry, dir->content.size,
-			  sizeof(entry));
+	res = inode_write_locked(dir, (char *)&entry, dir->content.size,
+				 sizeof(entry));
 	if (res < 0) {
 		goto out;
 	}
@@ -128,8 +128,8 @@ static int dir_lookup(struct inode *dir, const char *name, struct inode **i)
 
 	struct dirent entry;
 	for (size_t off = 0; off < dir->content.size; off += sizeof(entry)) {
-		res = inode_read(dir, false, (char *)&entry, off,
-				 sizeof(entry));
+		res = inode_read_locked(dir, (char *)&entry, off,
+					sizeof(entry));
 		if (res < 0) {
 			goto out;
 		}

@@ -122,47 +122,18 @@ static int config_screen(void)
 	return 0;
 };
 
-static ssize_t console_write([[maybe_unused]] struct file *f, bool user,
-			     const char *src, size_t count)
+static ssize_t console_write([[maybe_unused]] struct file *f, const char *src,
+			     size_t count)
 {
-
-	char kbuf[SYS_BUFFER_SIZE];
-	if (user) {
-		if (count > SYS_BUFFER_SIZE) {
-			return -EINVAL;
-		}
-		int res = vpage_copyin(task_active()->mm->root, kbuf, src,
-				       count);
-		if (res < 0) {
-			return res;
-		}
-
-		src = kbuf;
-	}
-
 	console_putbytes(src, count);
 	return count;
 }
 
-static ssize_t console_read([[maybe_unused]] struct file *f, bool user,
-			    char *dst, size_t count)
+static ssize_t console_read([[maybe_unused]] struct file *f, char *dst,
+			    size_t count)
 {
-	char kbuf[SYS_BUFFER_SIZE];
-	if (user && count > SYS_BUFFER_SIZE) {
-		return -EINVAL;
-	}
-
-	char *buf = user ? kbuf : dst;
 	for (size_t i = 0; i < count; i++) {
-		uart_read(&buf[i]);
-	}
-
-	if (user) {
-		int res = vpage_copyout(task_active()->mm->root, dst, buf,
-					count);
-		if (res < 0) {
-			return res;
-		}
+		uart_read(&dst[i]);
 	}
 
 	return count;

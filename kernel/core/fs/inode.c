@@ -473,8 +473,8 @@ void inode_put(struct inode *i)
 	spinlock_unlock(&cache_lock);
 }
 
-ssize_t inode_write(struct inode *i, bool user_src, const char *src,
-		    uint32_t offset, size_t count)
+ssize_t inode_write_locked(struct inode *i, const char *src, uint32_t offset,
+			   size_t count)
 {
 	int res = 0;
 
@@ -506,17 +506,7 @@ ssize_t inode_write(struct inode *i, bool user_src, const char *src,
 			goto out;
 		}
 
-		if (user_src) {
-			pte_t *root = task_active()->mm->root;
-			res = vpage_copyin(root, dblk->buf + blk_off, src, m);
-			if (res < 0) {
-				bcache_release(dblk);
-				goto out;
-			}
-
-		} else {
-			memcpy(dblk->buf + blk_off, src, m);
-		}
+		memcpy(dblk->buf + blk_off, src, m);
 
 		bcache_mark_dirty(dblk);
 		bcache_release(dblk);
@@ -532,8 +522,8 @@ out:
 	return done ? done : res;
 }
 
-ssize_t inode_read(struct inode *i, bool user_src, char *dst, uint32_t offset,
-		   size_t count)
+ssize_t inode_read_locked(struct inode *i, char *dst, uint32_t offset,
+			  size_t count)
 {
 	//NOTE: read cannot read out of range of the current content
 	if (offset + count > i->content.size) {
@@ -558,18 +548,7 @@ ssize_t inode_read(struct inode *i, bool user_src, char *dst, uint32_t offset,
 			res = -EIO;
 			goto out;
 		}
-		if (user_src) {
-
-			pte_t *root = task_active()->mm->root;
-			res = vpage_copyout(root, dst, dblk->buf + blk_off, m);
-			if (res < 0) {
-				bcache_release(dblk);
-				goto out;
-			}
-
-		} else {
-			memcpy(dst, dblk->buf + blk_off, m);
-		}
+		memcpy(dst, dblk->buf + blk_off, m);
 		bcache_release(dblk);
 	}
 

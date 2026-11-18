@@ -1,3 +1,15 @@
+/*
+ * Lock ordering in mm.
+ *
+ * mm->lock
+ *   inode->m			(mmap_resolve_va, write_back)
+ *     cblk->m			(bcache_read/getblk, from inode_read/write)
+ *       virtio_blk vq_lock
+ *   pages lock			(page_alloc / page_put)
+ *
+ * Never take mm->lock while holding inode->m.
+ */
+
 #include <stdatomic.h>
 #include <stdint.h>
 
@@ -87,7 +99,7 @@ static int write_back(pte_t *root, struct vmap *m)
 
 		void *pa = vpage_get_pa_from_va(root, va, PTE_V | PTE_R);
 		vpage_clear_dirty(root, va);
-		res = inode_write(f->i, false, (void *)pa, off, n);
+		res = inode_write_locked(f->i, (void *)pa, off, n);
 		if (res < 0) {
 			goto err_unlock_inode;
 		}
@@ -138,7 +150,7 @@ struct mm *mm_alloc(void)
 		ta_free(mm);
 		return NULL;
 	}
-
+	mutex_init(&mm->lock);
 	clist_init_node(&mm->vmaps);
 	mm->brk = 0;
 	atomic_init(&mm->users, 1);
@@ -153,6 +165,11 @@ struct mm *mm_get(struct mm *mm)
 	return mm;
 }
 
+void mm_lock(struct mm *mm)
+{
+	mutex_lock(&mm->lock);
+}
+
 void mm_put(struct mm *mm)
 {
 	// Atomic
@@ -160,9 +177,26 @@ void mm_put(struct mm *mm)
 		return;
 	}
 
+	// No need to lock, we are the last using it
 	release_mmaps(mm);
 	vpage_tree_free(mm->root);
 	ta_free(mm);
+}
+
+int mm_copyin(struct mm *mm, void *dst, const void __user *src, size_t n)
+{
+	mutex_lock(&mm->lock);
+	int res = vpage_copyin(mm->root, dst, src, n);
+	mutex_unlock(&mm->lock);
+	return res;
+}
+
+int mm_copyout(struct mm *mm, void __user *dst, const void *src, size_t n)
+{
+	mutex_lock(&mm->lock);
+	int res = vpage_copyout(mm->root, dst, src, n);
+	mutex_unlock(&mm->lock);
+	return res;
 }
 
 int mmap_unmap(task_t *p, uintptr_t va, size_t len)
@@ -175,6 +209,8 @@ int mmap_unmap(task_t *p, uintptr_t va, size_t len)
 	}
 
 	int res;
+
+	mutex_lock(&p->mm->lock);
 	clist_node_t *head = &p->mm->vmaps;
 	clist_node_t *cur = head->next;
 
@@ -191,6 +227,7 @@ int mmap_unmap(task_t *p, uintptr_t va, size_t len)
 			if (m->flags & MAP_SHARED) {
 				res = write_back(p->mm->root, m);
 				if (res < 0) {
+					mutex_unlock(&p->mm->lock);
 					return res;
 				}
 			}
@@ -206,6 +243,8 @@ int mmap_unmap(task_t *p, uintptr_t va, size_t len)
 		cur = next;
 	}
 
+	mutex_unlock(&p->mm->lock);
+
 	return 0;
 }
 
@@ -217,9 +256,9 @@ static int va_is_in_range(clist_node_t *node, void *args)
 	return m->vm_start <= va && va <= m->vm_end;
 }
 
-static struct vmap *find_vmap(task_t *p, uintptr_t va)
+static struct vmap *find_vmap_locked(struct mm *mm, uintptr_t va)
 {
-	clist_node_t *node = clist_find(&p->mm->vmaps, va_is_in_range, &va);
+	clist_node_t *node = clist_find(&mm->vmaps, va_is_in_range, &va);
 	if (!node) {
 		return NULL;
 	}
@@ -248,18 +287,25 @@ static uint16_t prot_to_pte_flags(struct vmap *m)
 int mmap_resolve_va(task_t *p, uintptr_t va)
 {
 	int res;
-	struct vmap *m = find_vmap(p, va);
+	struct mm *mm = p->mm;
+
+	mutex_lock(&mm->lock);
+
+	struct vmap *m = find_vmap_locked(mm, va);
 	if (!m) {
-		return -ENOENT;
+		res = -ENOENT;
+		goto err_unlock_mm;
 	}
 
 	if (!m->f) {
-		return -EINVAL;
+		res = -EINVAL;
+		goto err_unlock_mm;
 	}
 
 	void *buf = page_alloc();
 	if (!buf) {
-		return -ENOMEM;
+		res = -ENOMEM;
+		goto err_unlock_mm;
 	}
 
 	size_t off = ALIGN_DOWN(va - m->vm_start, PAGE_SIZE);
@@ -279,8 +325,8 @@ int mmap_resolve_va(task_t *p, uintptr_t va)
 	}
 
 	/* Last page may be partial: its tail stays zeroed by page_alloc(). */
-	ssize_t readed = inode_read(i, false, buf, off,
-				    min_t(size_t, isize - off, PAGE_SIZE));
+	ssize_t readed = inode_read_locked(
+		i, buf, off, min_t(size_t, isize - off, PAGE_SIZE));
 	if (readed < 0) {
 		res = readed;
 		goto err_release_inode;
@@ -292,19 +338,23 @@ int mmap_resolve_va(task_t *p, uintptr_t va)
 	if (res < 0) {
 		goto err_put_page;
 	}
+	mutex_unlock(&mm->lock);
 
 	return 0;
-
 err_release_inode:
 	inode_unlock(i);
 err_put_page:
 	page_put(buf);
+err_unlock_mm:
+	mutex_unlock(&mm->lock);
 	return res;
 }
 
 intptr_t mmap_file(task_t *p, [[maybe_unused]] uintptr_t va, struct file *f,
 		   size_t len, uint16_t prot, uint16_t flags)
 {
+	int res;
+
 	if (len == 0) {
 		return -EINVAL;
 	}
@@ -329,6 +379,7 @@ intptr_t mmap_file(task_t *p, [[maybe_unused]] uintptr_t va, struct file *f,
 	clist_node_t *insert_after = head;
 	uintptr_t gap_end = MMAP_BASE;
 
+	mutex_lock(&p->mm->lock);
 	for (clist_node_t *cur = head->next; cur != head; cur = cur->next) {
 		struct vmap *m = vmap_from_node(cur);
 		if (gap_end - m->vm_end >= len) {
@@ -344,20 +395,28 @@ intptr_t mmap_file(task_t *p, [[maybe_unused]] uintptr_t va, struct file *f,
 	uintptr_t vm_start = vm_end - aligned_len;
 
 	if (vm_start < p->mm->brk) {
-		return -EMFILE;
+		res = -EMFILE;
+		goto err_unlock_mm;
 	}
 	struct vmap *m = ta_alloc(sizeof(*m));
 	if (!m) {
-		return -ENOMEM;
+		res = -ENOMEM;
+		goto err_unlock_mm;
 	}
+
 	m->vm_start = vm_start;
 	m->vm_end = vm_end;
 	m->prot = prot;
 	m->flags = flags;
 	m->f = file_get(f);
 	clist_insert_after(insert_after, &m->node);
+	mutex_unlock(&p->mm->lock);
 
 	return m->vm_start;
+
+err_unlock_mm:
+	mutex_unlock(&p->mm->lock);
+	return res;
 }
 
 int iommap_kernel(void *addr, size_t size)

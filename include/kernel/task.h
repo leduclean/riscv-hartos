@@ -43,10 +43,7 @@ struct mm {
 	atomic_int users; ///< Number of tasks using this address space.
 
 	/** Protects the following field*/
-	//TODO: on SMP we should acquire a mutex to modify this struture
-	// shared between thread.
-	// mutex_t lock;
-
+	mutex_t lock;
 	pte_t *root; ///< Root page table.
 	clist_node_t vmaps; ///< List head of the mmap regions.
 	uintptr_t brk; ///< End of the program.

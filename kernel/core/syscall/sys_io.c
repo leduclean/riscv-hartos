@@ -2,6 +2,7 @@
 #include <stdint.h>
 
 #include <lib/err.h>
+#include <lib/minmax.h>
 #include <lib/string.h>
 
 #include <drivers/console.h>
@@ -10,6 +11,7 @@
 #include <arch/cpu.h>
 #include <kernel/file.h>
 #include <kernel/inode.h>
+#include <kernel/mmap.h>
 #include <kernel/scheduler.h>
 #include <kernel/syscall.h>
 #include <kernel/task.h>
@@ -48,7 +50,29 @@ ssize_t sys_write(int fd, const char *ubuf, size_t count)
 		return -EBADF;
 	}
 
-	return file_write(f, true, ubuf, count);
+	// Bounce through kbuf: the file layer only sees kernel memory, and the
+	// user copy happens with no inode lock held (mm->lock -> inode->m).
+	char kbuf[SYS_BUFFER_SIZE];
+	size_t done = 0;
+	while (done < count) {
+		size_t n = MIN(count - done, sizeof(kbuf));
+		int err = mm_copyin(active->mm, kbuf, ubuf + done, n);
+		if (err < 0) {
+			return done ? (ssize_t)done : err;
+		}
+
+		ssize_t res = file_write(f, kbuf, n);
+		if (res <= 0) {
+			return done ? (ssize_t)done : res;
+		}
+
+		done += res;
+		if ((size_t)res < n) {
+			break;
+		}
+	}
+
+	return done;
 }
 
 ssize_t sys_read(int fd, char *ubuf, size_t count)
@@ -59,7 +83,28 @@ ssize_t sys_read(int fd, char *ubuf, size_t count)
 		return -EBADF;
 	}
 
-	return file_read(f, true, ubuf, count);
+	// See sys_write().
+	char kbuf[SYS_BUFFER_SIZE];
+	size_t done = 0;
+	while (done < count) {
+		size_t n = MIN(count - done, sizeof(kbuf));
+		ssize_t res = file_read(f, kbuf, n);
+		if (res <= 0) {
+			return done ? (ssize_t)done : res;
+		}
+
+		int err = mm_copyout(active->mm, ubuf + done, kbuf, res);
+		if (err < 0) {
+			return done ? (ssize_t)done : err;
+		}
+
+		done += res;
+		if ((size_t)res < n) {
+			break;
+		}
+	}
+
+	return done;
 }
 
 int sys_close(int fd)
@@ -107,6 +152,5 @@ int sys_pipe(int fildes[2])
 		return res;
 	}
 
-	return vpage_copyout(active->mm->root, fildes, kfildes,
-			     sizeof(kfildes));
+	return mm_copyout(active->mm, fildes, kfildes, sizeof(kfildes));
 }

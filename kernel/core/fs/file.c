@@ -10,6 +10,9 @@
 #include <kernel/task.h>
 #include <user/kinterface.h>
 
+#include "arch/asm_defs.h"
+#include "kernel/fs_layout.h"
+
 #define FILE_MAX_NUM 100 /**< Max number of open files. */
 static struct file ftable[FILE_MAX_NUM] = { 0 };
 
@@ -117,54 +120,42 @@ void file_map_dev_cb(int dev_id, write_cb w_op, read_cb r_op)
 	dev_map[dev_id].w_op = w_op;
 }
 
-static ssize_t file_reader(struct file *f, bool user, char *dst, size_t count)
+static ssize_t file_reader(struct file *f, char *dst, size_t count)
 {
-	int res;
-	ssize_t readed;
 	struct inode *i = f->i;
-
-	res = inode_lock(i);
-	if (res < 0) {
+	if (inode_lock(i) < 0) {
 		return -EIO;
 	}
 
-	readed = inode_read(i, user, dst, f->off, count);
-	if (readed < 0) {
-		goto err_release_inode;
+	ssize_t res = inode_read_locked(i, dst, f->off, count);
+	if (res > 0) {
+		f->off += res;
 	}
 
-	f->off += readed;
-	res = readed;
-err_release_inode:
 	inode_unlock(i);
 	return res;
 }
 
-static ssize_t file_writer(struct file *f, bool user, const char *src,
-			   size_t count)
+static ssize_t file_writer(struct file *f, const char *src, size_t count)
 {
-	int res;
-	ssize_t written;
 	struct inode *i = f->i;
-
-	res = inode_lock(i);
-	if (res < 0) {
+	if (inode_lock(i) < 0) {
 		return -EIO;
 	}
 
-	written = inode_write(i, user, src, f->off, count);
-	if (written < 0) {
-		goto err_release_inode;
-	}
-	res = inode_mark_dirty(i);
+	ssize_t res = inode_write_locked(i, src, f->off, count);
 	if (res < 0) {
-		goto err_release_inode;
+		goto out;
 	}
 
-	f->off += written;
-	res = written;
+	int err = inode_mark_dirty(i);
+	if (err < 0) {
+		res = err;
+		goto out;
+	}
 
-err_release_inode:
+	f->off += res;
+out:
 	inode_unlock(i);
 	return res;
 }
@@ -175,21 +166,21 @@ static void link_dev_cb(struct file *f, int dev_id)
 	f->w_op = dev_map[dev_id].w_op;
 }
 
-ssize_t file_write(struct file *f, bool user, const char *src, size_t count)
+ssize_t file_write(struct file *f, const char *src, size_t count)
 {
 	if (!(f->mode & O_W)) {
 		return -EBADF;
 	}
-	return f->w_op(f, user, src, count);
+	return f->w_op(f, src, count);
 }
 
-ssize_t file_read(struct file *f, bool user, char *dst, size_t count)
+ssize_t file_read(struct file *f, char *dst, size_t count)
 {
 	if (!(f->mode & O_R)) {
 		return -EBADF;
 	};
 
-	return f->r_op(f, user, dst, count);
+	return f->r_op(f, dst, count);
 }
 
 struct file *file_open(const char *path, unsigned long flags)

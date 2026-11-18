@@ -86,7 +86,7 @@ int elf_load_hdr(struct file *f, struct elf_hdr *hdr)
 	if (res < 0) {
 		return res;
 	}
-	res = file_read(f, false, (void *)hdr, sizeof(*hdr));
+	res = file_read(f, (void *)hdr, sizeof(*hdr));
 	if (res < 0) {
 		return res;
 	}
@@ -135,7 +135,7 @@ static int load_phdr(struct file *f, const struct elf_hdr *hdr,
 		return res;
 	}
 
-	res = file_read(f, false, (void *)phdr,
+	res = file_read(f, (void *)phdr,
 			hdr->phdr_num * sizeof(struct elf_phdr));
 	if (res < 0) {
 		return res;
@@ -205,7 +205,7 @@ static int map_phdr(pte_t *root, struct file *f, const struct elf_phdr *phdr)
 			size_t n = phdr->filesz - off < PAGE_SIZE
 					   ? phdr->filesz - off
 					   : PAGE_SIZE;
-			res = file_read(f, false, page, n);
+			res = file_read(f, page, n);
 			if (res < 0) {
 				return res;
 			}

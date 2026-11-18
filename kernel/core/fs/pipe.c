@@ -136,25 +136,11 @@ static int read_char(struct pipe *p, char *c)
 
 	return 0;
 }
-ssize_t pipe_write(struct file *f, bool user, const char *src, size_t count)
+ssize_t pipe_write(struct file *f, const char *src, size_t count)
 {
 	struct pipe *p = f->p;
 	if (!p) {
 		return -EINVAL;
-	}
-
-	char kbuf[SYS_BUFFER_SIZE];
-	if (user) {
-		if (count > SYS_BUFFER_SIZE) {
-			return -EINVAL;
-		}
-		int res = vpage_copyin(task_active()->mm->root, kbuf, src,
-				       count);
-		if (res < 0) {
-			return res;
-		}
-
-		src = kbuf;
 	}
 
 	for (size_t i = 0; i < count; i++) {
@@ -164,33 +150,19 @@ ssize_t pipe_write(struct file *f, bool user, const char *src, size_t count)
 	return 0;
 }
 
-ssize_t pipe_read(struct file *f, bool user, char *dst, size_t count)
+ssize_t pipe_read(struct file *f, char *dst, size_t count)
 {
 	struct pipe *p = f->p;
 	if (!p) {
 		return -EINVAL;
 	}
 
-	char kbuf[SYS_BUFFER_SIZE];
-	if (user && count > SYS_BUFFER_SIZE) {
-		return -EINVAL;
-	}
-
-	char *buf = user ? kbuf : dst;
 	for (size_t i = 0; i < count; i++) {
-		int res = read_char(f->p, &buf[i]);
+		int res = read_char(f->p, &dst[i]);
 		if (res < 0) {
 			// EOF
 			count = i;
 			break;
-		}
-	}
-
-	if (user) {
-		int res = vpage_copyout(task_active()->mm->root, dst, buf,
-					count);
-		if (res < 0) {
-			return res;
 		}
 	}
 

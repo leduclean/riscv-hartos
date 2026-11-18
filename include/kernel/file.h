@@ -18,9 +18,8 @@
 #define FILE_DEV_CONSOLE 0 /* Define the dev_id of the console */
 
 struct file;
-typedef ssize_t (*write_cb)(struct file *f, bool user, const char *buf,
-			    size_t count);
-typedef ssize_t (*read_cb)(struct file *f, bool user, char *buf, size_t count);
+typedef ssize_t (*write_cb)(struct file *f, const char *buf, size_t count);
+typedef ssize_t (*read_cb)(struct file *f, char *buf, size_t count);
 
 /**
  * @class file
@@ -90,7 +89,6 @@ void file_put(struct file *f);
  * @brief Read up to count @count bytes from the @f content to the @dst.
  *
  * @param f The file to read.
- * @param user Weither the read is from a user buffer or not.
  * @param dst Destination buffer.
  * @param count number of bytes to read.
  *
@@ -99,13 +97,12 @@ void file_put(struct file *f);
  * @retval -EFAULT Bad address.
  * @retval -EIO Disk failure.
  */
-ssize_t file_read(struct file *f, bool user, char *dst, size_t count);
+ssize_t file_read(struct file *f, char *dst, size_t count);
 
 /**
  * @brief Write up to count @count bytes from the @src to the @f content.
  *
  * @param f The file to write.
- * @param user Weither the write is from a user buffer or not.
  * @param src Source buffer.
  * @param count Number of bytes to write.
  *
@@ -117,7 +114,7 @@ ssize_t file_read(struct file *f, bool user, char *dst, size_t count);
  * @retval -ENOSPC Disk full.
  * @retval -EIO Disk failure.
  */
-ssize_t file_write(struct file *f, bool user, const char *src, size_t count);
+ssize_t file_write(struct file *f, const char *src, size_t count);
 
 /**
  * @brief Move the read write file offset.

@@ -117,7 +117,6 @@ int inode_mark_dirty(struct inode *i);
  * @note Writing out of range will led to file size extension.
  *
  * @param i A pointer to the inode.
- * @param user_src Flag indicating weither the src is user provided.
  * @param src Pointer to the src buffer to write.
  * @param offset The offset in the data content.
  * @param n The number of bytes to write.
@@ -127,18 +126,16 @@ int inode_mark_dirty(struct inode *i);
  * @retval -EFBIG The file would grow past MAX_FILE_SIZE.
  * @retval -ENOSPC Disk full.
  * @retval -EIO Disk failure.
- * @retval -EFAULT Bad user address.
  *
  * @pre You must hold the content lock via inode_lock()
  */
-ssize_t inode_write(struct inode *i, bool user_src, const char *src,
-		    uint32_t offset, size_t n);
+ssize_t inode_write_locked(struct inode *i, const char *src, uint32_t offset,
+			   size_t n);
 
 /**
  * @brief Read the inode data content with a provided buffer.
  *
  * @param i A pointer to the inode.
- * @param user_src Flag indicating weither the dst is user provided.
  * @param dst Pointer to the buffer to read in.
  * @param offset The offset in the data content.
  * @param n The number of bytes to read.
@@ -146,9 +143,8 @@ ssize_t inode_write(struct inode *i, bool user_src, const char *src,
  * @return Number of bytes read.
  * @retval -EINVAL Range past the end of file.
  * @retval -EIO Disk failure.
- * @retval -EFAULT Bad user address.
  *
  * @pre You must hold the content lock via inode_lock()
  */
-ssize_t inode_read(struct inode *i, bool user_src, char *dst, uint32_t offset,
-		   size_t count);
+ssize_t inode_read_locked(struct inode *i, char *dst, uint32_t offset,
+			  size_t count);
